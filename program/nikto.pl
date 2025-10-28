@@ -58,10 +58,15 @@ nprint("T:" . localtime($COUNTERS{'scan_start'}) . ": Starting", "d");
 require "$CONFIGFILE{'PLUGINDIR'}/LW2.pm";
 $VARIABLES{'GMTOFFSET'} = gmt_offset();
 
+# Custom module
+require "$CONFIGFILE{'PLUGINDIR'}/HelloWorld.pm";
+
 # use LW2;                   ### Change this line to use a different installed version
 
 #set SSL Engine
 LW2::init_ssl_engine($CONFIGFILE{'LW_SSL_ENGINE'});
+
+HelloWorld::print_hello_world();
 
 my ($a, $b) = split(/\./, $LW2::VERSION);
 die("- You must use LW2 2.4 or later\n") if ($a != 2 || $b < 4);
