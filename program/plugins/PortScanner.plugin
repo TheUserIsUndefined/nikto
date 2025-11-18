@@ -1,0 +1,37 @@
+sub find_open_ports {
+    my ($host) = @_;
+
+    my $start = time();
+
+    my $threads = 300;
+    my $queue = Thread::Queue->new(1..65535);
+
+    sub worker {
+        my ($host, $queue) = @_;
+
+        while(my $port = $queue->dequeue_nb) {
+            my $sock = IO::Socket::INET->new(
+                PeerAddr => $host,
+                PeerPort => $port,
+                Proto    => 'tcp',
+                Timeout => 0.1);
+            if (defined $sock) {
+                print "Open port discovered: $port\n";
+                close($sock);
+            }
+        }
+    }
+
+    my @pool;
+    for (1..$threads) {
+        push @pool, threads->create(\&worker, $host, $queue);
+    }
+
+    $_->join for @pool;
+
+    my $elapsed = time() - $start;
+
+    printf("%0.2f seconds\n", $elapsed);
+}
+
+1;

@@ -1,5 +1,8 @@
 #!/usr/bin/env perl
 use strict;
+use threads;
+use IO::Socket::INET;
+use Thread::Queue;
 
 ###############################################################################
 # Modules are now loaded in a function so errors can be trapped and evaluated
@@ -58,15 +61,13 @@ nprint("T:" . localtime($COUNTERS{'scan_start'}) . ": Starting", "d");
 require "$CONFIGFILE{'PLUGINDIR'}/LW2.pm";
 $VARIABLES{'GMTOFFSET'} = gmt_offset();
 
-# Custom module
-require "$CONFIGFILE{'PLUGINDIR'}/HelloWorld.pm";
+# Custom plugin
+require "$CONFIGFILE{'PLUGINDIR'}/PortScanner.plugin";
 
 # use LW2;                   ### Change this line to use a different installed version
 
 #set SSL Engine
 LW2::init_ssl_engine($CONFIGFILE{'LW_SSL_ENGINE'});
-
-HelloWorld::print_hello_world();
 
 my ($a, $b) = split(/\./, $LW2::VERSION);
 die("- You must use LW2 2.4 or later\n") if ($a != 2 || $b < 4);
@@ -124,6 +125,8 @@ foreach my $mark (@MARKS) {
         $mark->{'test'}   = 0;
         next;
     }
+
+    find_open_ports($mark->{'hostname'});
 
     # Read cookies from conf & set into the cookie jar
     if (defined $CONFIGFILE{'STATIC-COOKIE'}) {
