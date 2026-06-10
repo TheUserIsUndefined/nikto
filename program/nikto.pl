@@ -2,6 +2,7 @@
 use strict;
 use threads;
 use IO::Socket::INET;
+use IO::Select;
 use Thread::Queue;
 
 ###############################################################################
@@ -108,7 +109,7 @@ foreach my $mark (@MARKS) {
     # Try to resolve the host
     my $msgs;
     ($mark->{'hostname'}, $mark->{'ip'}, $mark->{'display_name'}, $msgs) =
-      resolve($mark->{'ident'});
+        resolve($mark->{'ident'});
     if ($msgs ne "") {
         push(@{ $mark->{'messages'} }, $msgs);
     }
@@ -126,12 +127,13 @@ foreach my $mark (@MARKS) {
         next;
     }
 
-    find_open_ports($mark->{'hostname'});
+    parse_service_probes();
+    find_open_ports_tcp($mark->{'hostname'});
 
     # Read cookies from conf & set into the cookie jar
     if (defined $CONFIGFILE{'STATIC-COOKIE'}) {
-        $mark->{'cookiejar'} = LW2::cookie_new_jar();
-        foreach my $p (split(/;/, $CONFIGFILE{'STATIC-COOKIE'})) {
+            $mark->{'cookiejar'} = LW2::cookie_new_jar();
+            foreach my $p (split(/;/, $CONFIGFILE{'STATIC-COOKIE'})) {
             if ($p =~ /"([^=]+)=(.+)"/) {
                 LW2::cookie_set(\%{ $mark->{'cookiejar'} }, $1, $2);
             }

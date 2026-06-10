@@ -1,12 +1,258 @@
-sub find_open_ports {
+use feature 'switch';
+
+my @protocols = (undef) x 65536;
+my %probes;
+
+sub parse_service_probes {
+    open(my $fh, '<', 'databases/nmap-service-probes') or die "Cannot open file: $!"; # nmap-service-probes
+
+    while (my $line = <$fh>) {
+        chomp $line;
+
+        next if $line =~ /^\s*#/ || $line =~ /^\s*$/;
+
+        if ($line =~ /^Probe /) {
+            parse_probe($line, $fh);
+        }
+    }
+
+    close($fh);
+}
+
+sub print_protocols {
+    my $udpports_count = 0;
+
+    print "{\n";
+
+    for my $port (0 .. $#protocols) {
+        next unless defined $protocols[$port];  # skip empty ports
+
+        print "  $port => {\n";
+
+        my $proto_hash = $protocols[$port];
+
+        for my $proto (sort keys %$proto_hash) {
+            if ($proto == 'UDP') { $udpports_count+=1; }
+            print "    '$proto' => {\n";
+
+            my $rarity_hash = $proto_hash->{$proto};
+            for my $rarity (sort keys %$rarity_hash) {
+                my $probes = $rarity_hash->{$rarity};
+                my $probes_str = join(", ", map { "'$_'" } @$probes);
+
+                print "      '$rarity' => [$probes_str],\n";
+            }
+
+            print "    },\n";
+        }
+
+        print "  },\n";
+    }
+
+    print "};\n";
+    print $udpports_count;
+}
+
+sub print_probe_hash {
+    my (%hash) = @_;
+
+    print "{\n";
+
+    for my $key (sort keys %hash) {
+        my $value = $hash{$key};
+
+        if (ref $value eq 'ARRAY') {
+            my $arr_str = join(", ", map { "'$_'" } @$value);
+            print "  '$key' => [$arr_str],\n";
+        }
+        else {
+            print "  '$key' => '$value',\n";
+        }
+    }
+
+    print "};\n";
+}
+
+sub print_probes {
+    for my $protocol (sort keys %probes) {
+        print "Protocol: $protocol\n";
+        my $probes_for_proto = $probes{$protocol};
+
+        for my $probename (sort keys %$probes_for_proto) {
+            print "  Probe name: $probename\n";
+            print_probe_hash(%{ $probes_for_proto->{$probename} });
+            print "\n";
+        }
+    }
+}
+
+sub parse_probe {
+    my ($probe_line, $fh) = @_;
+
+    my $probename;
+    my $protocol;
+    my $rarity;
+    my %probe_hash;
+
+    my $ports;
+    my $sslports;
+
+    if ($probe_line =~ /^Probe\s+(\S+)\s+(\S+)\s+q(.)(.*?)\3/i) {
+        $protocol = $1;
+        $probename = $2;
+        $probe_hash{"probestring"} = $4;
+    }
+    else {
+        return;
+    }
+
+    my $last_pos;
+    my @matches;
+    while (my $line = <$fh>) {
+        chomp $line;
+
+        next if $line =~ /^\s*#/ // $line =~ /^\s*$/;
+        if ($line =~ /^Probe /) {
+            seek($fh, $last_pos, 0);
+            last;
+        }
+
+        if ($line =~ /^(softmatch|match)\s+/) {
+            push @matches, parse_match($line);
+        }
+        elsif ($line =~ /^(\S+)\s+(.*)$/i) {
+            given ($1) {
+                when ('rarity') { $rarity = $2; }
+                when ('ports') { $ports = $2; }
+                when ('sslports') { $sslports = $2 }
+                when ('fallback') {
+                    my @fallbacks = split /\s*,\s*/, $2;
+
+                    for my $fallback (@fallbacks) {
+                        push @{ $probe_hash{'fallback'} }, $fallback;
+                    }
+                }
+                when ('totalwaitms') {$probe_hash{'totalwaits'} = int($2) / 1000 }
+            }
+        }
+
+        $last_pos = tell($fh)
+    }
+
+    if (scalar @matches == 0 && $probe_hash{'fallback'} == '') { return; }
+
+    $probe_hash{"matches"} = \@matches;
+    $probes{$protocol}{$probename} = \%probe_hash;
+
+    assign_ports(\%probe_hash, $protocol, $rarity, $ports);
+    assign_ports(\%probe_hash, $protocol . '_SSL', $rarity, $sslports) if defined $sslports;
+}
+
+sub assign_ports {
+    my ($probe_ref, $proto, $rarity, $ports_str) = @_;
+
+    for my $port (split /,/, $ports_str) {
+        if ($port =~ /^(\d+)-(\d+)$/) {
+            my ($start, $end) = $1 < $2 ? ($1, $2) : ($2, $1);
+
+            for my $i ($start .. $end) {
+                add_probe_to_hash($probe_ref, $proto, $rarity, $i);
+            }
+        }
+        elsif ($port =~ /^(\d+)$/) {
+            add_probe_to_hash($probe_ref, $proto, $rarity, $port);
+        }
+    }
+}
+
+sub add_probe_to_hash {
+    my ($probe_ref, $proto, $rarity, $port) = @_;
+
+    push @{ $protocols[$port]{$proto}{$rarity} }, $probe_ref;
+}
+
+sub parse_match {
+    my ($match_line) = @_;
+
+    my %match_hash;
+
+    if ($match_line =~ /^(match|softmatch)\s+(\S+)\s+m(.)(.*?)\3([a-z]*)\s*(.*)$/i) {
+        my $match_type = $1;
+        my $service = $2;
+        my $pattern = normalize_regex($4);
+        my $flags = $5 // '';
+        my $version_info = $6;
+
+        $match_hash{"type"} = $match_type;
+        $match_hash{"service"} = $service;
+        $match_hash{"regex"} = qr/(?$flags:$pattern)/;
+        $match_hash{"versioninfo"} = $version_info != '' ? parse_version_fields($version_info) : undef;
+
+        # print "0. - " . $match_hash{"type"} . "\n";
+        # print "1. - " . $match_hash{"service"} . "\n";
+        # print "2. - " . $match_hash{"regex"} . "\n";
+        # print "3: \n";
+        # print "$_ => $match_hash{'versioninfo'}{$_}\n" for keys %{$match_hash{'versioninfo'}};
+    }
+
+    return \%match_hash;
+}
+
+sub normalize_regex() {
+    my ($regex) = @_;
+
+    $regex =~ s/(?<!\\)\{/\\{/g;
+    $regex =~ s/(?<!\\)\}/\\}/g;
+
+    return $regex;
+}
+
+sub parse_version_fields {
+    my ($fields) = @_;
+
+    my %info;
+
+    # All fields are: p v i h o d.
+    while ($fields =~ /([pvo])([^A-Za-z0-9])(.*?)\2/g) {
+        $info{$1} = $3 unless exists $info{$1};
+    }
+
+    return \%info;
+}
+
+sub find_open_ports_services_udp {
     my ($host) = @_;
 
-    my $start = time();
+    my @open_ports;
 
     my $threads = 300;
     my $queue = Thread::Queue->new(1..65535);
 
-    sub worker {
+    sub worker_udp {
+        my ($host, $queue) = @_;
+
+        while(my $port = $queue->dequeue_nb) {
+
+        }
+    }
+
+    my @pool;
+    for (1..$threads) {
+        push @pool, threads->create(\&worker_udp, $host, $queue);
+    }
+
+    $_->join for @pool;
+}
+
+sub find_open_ports_tcp {
+    my ($host) = @_;
+
+
+    my $timeout = 0.1;
+    my $threads = 300;
+    my $queue = Thread::Queue->new(80);
+
+    sub worker_tcp {
         my ($host, $queue) = @_;
 
         while(my $port = $queue->dequeue_nb) {
@@ -14,9 +260,10 @@ sub find_open_ports {
                 PeerAddr => $host,
                 PeerPort => $port,
                 Proto    => 'tcp',
-                Timeout => 0.1);
+                Timeout => $timeout);
             if (defined $sock) {
-                print "Open port discovered: $port\n";
+                find_service_tcp($sock, $host, $port);
+
                 close($sock);
             }
         }
@@ -24,14 +271,54 @@ sub find_open_ports {
 
     my @pool;
     for (1..$threads) {
-        push @pool, threads->create(\&worker, $host, $queue);
+        push @pool, threads->create(\&worker_tcp, $host, $queue);
     }
 
     $_->join for @pool;
+}
 
-    my $elapsed = time() - $start;
+sub find_service_tcp {
+    my ($sock, $host, $port) = @_;
 
-    printf("%0.2f seconds\n", $elapsed);
+    print "Found port: " . $port;
+
+    my $defaultwaits = 5;
+
+    my $sock_raw;
+    socket($sock_raw, AF_INET, SOCK_RAW, getprotobyname('tcp'));
+
+    my $sel = IO::Select->new($sock);
+    my $sel_raw = IO::Select->new($sock_raw);
+
+    my $probes_tcp = $probes{"TCP"};
+
+    my $current_probe = $probes_tcp->{"NULL"};
+
+    my $curent_sel;
+    my $curent_sock;
+    do {
+        my $probestr = $current_probe->{"probestring"};
+        if ($probestr eq '') {
+            $curent_sel = $sel_raw;
+            $curent_sock = $sock_raw;
+
+            send($curent_sock, " ", 0, sockaddr_in($port, inet_aton($host)));
+        }
+        else {
+            $curent_sel = $sel;
+            $curent_sock = $sock;
+        }
+
+        if ($curent_sel->can_read($current_probe->{"totalwaits"} // $defaultwaits)) {
+            my $buf;
+            sysread($curent_sock, $buf, 4096);
+            print "Received: $buf\n";
+        }
+        else {
+            # Timeout expired
+            print "No data received in 5 seconds\n";
+        }
+    } while (1);
 }
 
 1;
