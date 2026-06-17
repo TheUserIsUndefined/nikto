@@ -127,9 +127,6 @@ foreach my $mark (@MARKS) {
         next;
     }
 
-    parse_service_probes();
-    find_open_ports_tcp($mark->{'hostname'});
-
     # Read cookies from conf & set into the cookie jar
     if (defined $CONFIGFILE{'STATIC-COOKIE'}) {
             $mark->{'cookiejar'} = LW2::cookie_new_jar();
@@ -211,6 +208,7 @@ foreach my $mark (@MARKS) {
     unless ((defined $CLI{'nofof'}) || ($CLI{'plugins'} eq '@@NONE')) { map_codes($mark) }
     run_hooks($mark, "recon");
     run_hooks($mark, "scan");
+    portscan_collect($mark) if defined &portscan_collect;
 
     $mark->{'end_time'} = time();
     $mark->{'elapsed'}  = $mark->{'end_time'} - $mark->{'start_time'};

@@ -1,7 +1,11 @@
-use feature 'switch';
+use Thread::Queue;
+use IO::Socket::INET;
+use IO::Select;
+use Socket;
 
 my @protocols = (undef) x 65536;
 my %probes;
+my %PSX_ASYNC;
 
 sub parse_service_probes {
     open(my $fh, '<', 'databases/nmap-service-probes') or die "Cannot open file: $!"; # nmap-service-probes
@@ -17,73 +21,6 @@ sub parse_service_probes {
     }
 
     close($fh);
-}
-
-sub print_protocols {
-    my $udpports_count = 0;
-
-    print "{\n";
-
-    for my $port (0 .. $#protocols) {
-        next unless defined $protocols[$port];  # skip empty ports
-
-        print "  $port => {\n";
-
-        my $proto_hash = $protocols[$port];
-
-        for my $proto (sort keys %$proto_hash) {
-            if ($proto == 'UDP') { $udpports_count+=1; }
-            print "    '$proto' => {\n";
-
-            my $rarity_hash = $proto_hash->{$proto};
-            for my $rarity (sort keys %$rarity_hash) {
-                my $probes = $rarity_hash->{$rarity};
-                my $probes_str = join(", ", map { "'$_'" } @$probes);
-
-                print "      '$rarity' => [$probes_str],\n";
-            }
-
-            print "    },\n";
-        }
-
-        print "  },\n";
-    }
-
-    print "};\n";
-    print $udpports_count;
-}
-
-sub print_probe_hash {
-    my (%hash) = @_;
-
-    print "{\n";
-
-    for my $key (sort keys %hash) {
-        my $value = $hash{$key};
-
-        if (ref $value eq 'ARRAY') {
-            my $arr_str = join(", ", map { "'$_'" } @$value);
-            print "  '$key' => [$arr_str],\n";
-        }
-        else {
-            print "  '$key' => '$value',\n";
-        }
-    }
-
-    print "};\n";
-}
-
-sub print_probes {
-    for my $protocol (sort keys %probes) {
-        print "Protocol: $protocol\n";
-        my $probes_for_proto = $probes{$protocol};
-
-        for my $probename (sort keys %$probes_for_proto) {
-            print "  Probe name: $probename\n";
-            print_probe_hash(%{ $probes_for_proto->{$probename} });
-            print "\n";
-        }
-    }
 }
 
 sub parse_probe {
@@ -111,7 +48,7 @@ sub parse_probe {
     while (my $line = <$fh>) {
         chomp $line;
 
-        next if $line =~ /^\s*#/ // $line =~ /^\s*$/;
+        next if $line =~ /^\s*#/ || $line =~ /^\s*$/;
         if ($line =~ /^Probe /) {
             seek($fh, $last_pos, 0);
             last;
@@ -121,25 +58,26 @@ sub parse_probe {
             push @matches, parse_match($line);
         }
         elsif ($line =~ /^(\S+)\s+(.*)$/i) {
-            given ($1) {
-                when ('rarity') { $rarity = $2; }
-                when ('ports') { $ports = $2; }
-                when ('sslports') { $sslports = $2 }
-                when ('fallback') {
-                    my @fallbacks = split /\s*,\s*/, $2;
-
-                    for my $fallback (@fallbacks) {
-                        push @{ $probe_hash{'fallback'} }, $fallback;
-                    }
+            my $key = $1;
+            my $val = $2;
+            if    ($key eq 'rarity')   { $rarity = $val; }
+            elsif ($key eq 'ports')    { $ports = $val; }
+            elsif ($key eq 'sslports') { $sslports = $val; }
+            elsif ($key eq 'fallback') {
+                my @fallbacks = split /\s*,\s*/, $val;
+                for my $fallback (@fallbacks) {
+                    push @{ $probe_hash{'fallback'} }, $fallback;
                 }
-                when ('totalwaitms') {$probe_hash{'totalwaits'} = int($2) / 1000 }
+            }
+            elsif ($key eq 'totalwaitms') {
+                $probe_hash{'totalwaits'} = int($val) / 1000;
             }
         }
 
-        $last_pos = tell($fh)
+        $last_pos = tell($fh);
     }
 
-    if (scalar @matches == 0 && $probe_hash{'fallback'} == '') { return; }
+    if (scalar @matches == 0 && (!defined $probe_hash{'fallback'})) { return; }
 
     $probe_hash{"matches"} = \@matches;
     $probes{$protocol}{$probename} = \%probe_hash;
@@ -150,6 +88,7 @@ sub parse_probe {
 
 sub assign_ports {
     my ($probe_ref, $proto, $rarity, $ports_str) = @_;
+    return unless defined $ports_str;
 
     for my $port (split /,/, $ports_str) {
         if ($port =~ /^(\d+)-(\d+)$/) {
@@ -185,24 +124,17 @@ sub parse_match {
 
         $match_hash{"type"} = $match_type;
         $match_hash{"service"} = $service;
-        $match_hash{"regex"} = qr/(?$flags:$pattern)/;
-        $match_hash{"versioninfo"} = $version_info != '' ? parse_version_fields($version_info) : undef;
-
-        # print "0. - " . $match_hash{"type"} . "\n";
-        # print "1. - " . $match_hash{"service"} . "\n";
-        # print "2. - " . $match_hash{"regex"} . "\n";
-        # print "3: \n";
-        # print "$_ => $match_hash{'versioninfo'}{$_}\n" for keys %{$match_hash{'versioninfo'}};
+        eval { $match_hash{"regex"} = qr/(?$flags:$pattern)/; };
+        $match_hash{"versioninfo"} = $version_info ne '' ? parse_version_fields($version_info) : undef;
     }
 
     return \%match_hash;
 }
 
-sub normalize_regex() {
+sub normalize_regex {
     my ($regex) = @_;
 
-    $regex =~ s/(?<!\\)\{/\\{/g;
-    $regex =~ s/(?<!\\)\}/\\}/g;
+    $regex =~ s/(?<!\\)\{(?!\d+,?\d*\})/\\{/g;
 
     return $regex;
 }
@@ -212,113 +144,775 @@ sub parse_version_fields {
 
     my %info;
 
-    # All fields are: p v i h o d.
-    while ($fields =~ /([pvo])([^A-Za-z0-9])(.*?)\2/g) {
+
+    while ($fields =~ /(?:^|\s)([pvihod])([^A-Za-z0-9])(.*?)\2/g) {
         $info{$1} = $3 unless exists $info{$1};
+    }
+    while ($fields =~ /cpe:([^A-Za-z0-9])(.*?)\1/g) {
+        push @{ $info{cpe} }, 'cpe:/' . $2;
     }
 
     return \%info;
 }
 
-sub find_open_ports_services_udp {
-    my ($host) = @_;
 
-    my @open_ports;
-
-    my $threads = 300;
-    my $queue = Thread::Queue->new(1..65535);
-
-    sub worker_udp {
-        my ($host, $queue) = @_;
-
-        while(my $port = $queue->dequeue_nb) {
-
-        }
-    }
-
-    my @pool;
-    for (1..$threads) {
-        push @pool, threads->create(\&worker_udp, $host, $queue);
-    }
-
-    $_->join for @pool;
+sub _portscan_db_file {
+    my $name = 'db_portscan';
+    my @try;
+    push @try, "$CONFIGFILE{DBDIR}/$name" if defined $CONFIGFILE{DBDIR} && $CONFIGFILE{DBDIR} ne '';
+    push @try, "databases/$name";
+    (my $here = __FILE__) =~ s/[^\/\\]+$//;
+    push @try, "${here}../databases/$name" if $here ne '';
+    for my $p (@try) { return $p if -r $p; }
+    return undef;
 }
 
-sub find_open_ports_tcp {
-    my ($host) = @_;
+sub _db_ports {
+    my ($proto) = @_;
+    $proto = lc($proto || 'tcp');
+    my @ports;
+    my $file = _portscan_db_file();
+    if (defined $file && open(my $fh, '<', $file)) {
+        while (my $l = <$fh>) {
+            $l =~ s/#.*//;
+            push @ports, $2 + 0 if $l =~ /^\s*(tcp|udp)\s+(\d+)/i && lc($1) eq $proto;
+        }
+        close $fh;
+    }
+    return [ sort { $a <=> $b } @ports ];
+}
 
+sub default_ports {
+    my $p = _db_ports('tcp');
+    return @$p ? $p : [ 21, 22, 25, 80, 110, 143, 443, 445, 3389, 8080 ];
+}
 
-    my $timeout = 0.1;
-    my $threads = 300;
-    my $queue = Thread::Queue->new(80);
+sub parse_ports {
+    my ($spec) = @_;
+    return default_ports() unless defined $spec && $spec ne '';
 
-    sub worker_tcp {
-        my ($host, $queue) = @_;
+    my @out;
+    for my $part (split /,/, $spec) {
+        if    ($part =~ /^(\d+)-(\d+)$/) { push @out, ($1 .. $2); }
+        elsif ($part =~ /^(\d+)$/)       { push @out, $1; }
+    }
+    return \@out;
+}
 
-        while(my $port = $queue->dequeue_nb) {
-            my $sock = IO::Socket::INET->new(
-                PeerAddr => $host,
-                PeerPort => $port,
-                Proto    => 'tcp',
-                Timeout => $timeout);
-            if (defined $sock) {
-                find_service_tcp($sock, $host, $port);
+sub known_ports {
+    my ($proto) = @_;
+    $proto = uc($proto || 'TCP');
+    open(my $fh, '<', 'databases/nmap-service-probes') or return default_ports();
 
-                close($sock);
+    my %seen;
+    my $cur = '';
+    while (my $l = <$fh>) {
+        if ($l =~ /^Probe\s+(TCP|UDP)\s/) { $cur = $1; }
+        elsif ($cur eq $proto && $l =~ /^(?:ports|sslports)\s+(.*)$/) {
+            for my $p (split /,/, $1) {
+                if    ($p =~ /^(\d+)-(\d+)$/) { $seen{$_} = 1 for ($1 .. $2); }
+                elsif ($p =~ /^(\d+)$/)       { $seen{$1} = 1; }
             }
         }
     }
-
-    my @pool;
-    for (1..$threads) {
-        push @pool, threads->create(\&worker_tcp, $host, $queue);
-    }
-
-    $_->join for @pool;
+    close($fh);
+    return [ sort { $a <=> $b } keys %seen ];
 }
 
-sub find_service_tcp {
-    my ($sock, $host, $port) = @_;
+sub is_http_port {
+    my ($p) = @_;
+    return ($p == 80 || $p == 443 || $p == 8000 || $p == 8080 || $p == 8443 || $p == 8888);
+}
 
-    print "Found port: " . $port;
-
-    my $defaultwaits = 5;
-
-    my $sock_raw;
-    socket($sock_raw, AF_INET, SOCK_RAW, getprotobyname('tcp'));
-
+sub grab_banner {
+    my ($sock, $port, $timeout) = @_;
     my $sel = IO::Select->new($sock);
-    my $sel_raw = IO::Select->new($sock_raw);
+    my $buf = '';
 
-    my $probes_tcp = $probes{"TCP"};
+    if ($sel->can_read($timeout)) {
+        sysread($sock, $buf, 1024);
+    }
+    if ((!defined $buf || $buf eq '') && is_http_port($port)) {
+        print $sock "GET / HTTP/1.0\r\nHost: scan\r\n\r\n";
+        if ($sel->can_read($timeout)) {
+            sysread($sock, $buf, 2048);
+        }
+    }
+    return defined $buf ? $buf : '';
+}
 
-    my $current_probe = $probes_tcp->{"NULL"};
+my %COMMON_UDP = (
+    53 => 'domain',     67 => 'dhcps',       69 => 'tftp',     111 => 'rpcbind',
+    123 => 'ntp',       137 => 'netbios-ns', 138 => 'netbios-dgm', 161 => 'snmp',
+    162 => 'snmptrap',  500 => 'isakmp',     514 => 'syslog',  520 => 'route',
+    623 => 'asf-rmcp',  1434 => 'ms-sql-m',  1900 => 'upnp',   4500 => 'nat-t-ike',
+    5353 => 'mdns',     11211 => 'memcached',
+);
 
-    my $curent_sel;
-    my $curent_sock;
-    do {
-        my $probestr = $current_probe->{"probestring"};
-        if ($probestr eq '') {
-            $curent_sel = $sel_raw;
-            $curent_sock = $sock_raw;
+sub default_udp_ports {
+    my $p = _db_ports('udp');
+    return @$p ? $p : [ 53, 123, 137, 161, 500, 1900 ];
+}
 
-            send($curent_sock, " ", 0, sockaddr_in($port, inet_aton($host)));
+my %UDP_PAYLOADS = (
+    53   => "\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+    111  => "\x72\xfe\x1d\x13\x00\x00\x00\x00\x00\x00\x00\x02\x00\x01\x86\xa0\x00\x01\x97\x7c"
+          . ("\x00" x 20),
+    123  => "\xe3\x00\x04\xfa\x00\x01\x00\x00\x00\x01\x00\x00" . ("\x00" x 28)
+          . "\xc5\x4f\x23\x4b\x71\xb1\x52\xf3",
+    137  => "\x80\xf0\x00\x10\x00\x01\x00\x00\x00\x00\x00\x00\x20CK" . ("A" x 30)
+          . "\x00\x00\x21\x00\x01",
+    161  => "\x30\x82\x00\x2f\x02\x01\x00\x04\x06public\xa0\x82\x00\x20\x02\x04\x4c\x33\xa7\x56"
+          . "\x02\x01\x00\x02\x01\x00\x30\x82\x00\x10\x30\x82\x00\x0c\x06\x08\x2b\x06\x01\x02\x01\x01\x05\x00\x05\x00",
+    1900 => "M-SEARCH * HTTP/1.1\r\nHOST:239.255.255.250:1900\r\nMAN:\"ssdp:discover\"\r\nMX:1\r\nST:ssdp:all\r\n\r\n",
+    5353 => "\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x09_services\x07_dns-sd\x04_udp\x05local\x00\x00\x0c\x00\x01",
+    11211=> "\x00\x01\x00\x00\x00\x01\x00\x00stats\r\n",
+);
+
+sub scan_one_udp {
+    my ($host, $port, $timeout) = @_;
+    my $sock = IO::Socket::INET->new(PeerAddr => $host, PeerPort => $port, Proto => 'udp');
+    return undef unless defined $sock;
+
+    my $payload = defined $UDP_PAYLOADS{$port} ? $UDP_PAYLOADS{$port} : "\r\n";
+    my $sel = IO::Select->new($sock);
+    my $state = 'open|filtered';
+    my $banner = '';
+
+    for my $try (1 .. 2) {
+        my $sent = send($sock, $payload, 0);
+        if (!defined $sent) { $state = 'closed'; last; }
+        next unless $sel->can_read($timeout);
+        my $buf;
+        my $n = sysread($sock, $buf, 2048);
+        if (defined $n && $n > 0) { $state = 'open'; $banner = $buf; last; }
+        $state = 'closed'; last;
+    }
+    close($sock);
+    return undef if $state eq 'closed';
+
+    return {
+        port => $port, proto => 'udp', state => $state,
+        service => ($COMMON_UDP{$port} || 'unknown'),
+        product => '', version => '', cpe => [], banner => $banner,
+    };
+}
+
+my $probes_loaded = 0;
+
+sub ensure_probes_loaded {
+    return if $probes_loaded;
+    eval { parse_service_probes(); };
+    $probes_loaded = 1;
+}
+
+sub decode_escapes {
+    my ($s) = @_;
+    $s =~ s/\\x([0-9A-Fa-f]{2})/chr(hex($1))/ge;
+    $s =~ s/\\([0-7]{1,3})/chr(oct($1))/ge;
+    my %map = (n => "\n", r => "\r", t => "\t", a => "\a", f => "\f", v => "\x0b", '0' => "\0");
+    $s =~ s/\\([nrtafv0])/$map{$1}/g;
+    return $s;
+}
+
+sub subst_caps {
+    my ($template, @caps) = @_;
+    $template =~ s/\$(\d+)/ defined $caps[$1 - 1] ? $caps[$1 - 1] : '' /ge;
+    return $template;
+}
+
+sub port_probes {
+    my ($proto, $port, $max_rarity) = @_;
+    $max_rarity = 9 unless defined $max_rarity;
+    return () unless defined $protocols[$port] && $protocols[$port]{$proto};
+    my @list;
+    my $by_rarity = $protocols[$port]{$proto};
+    for my $rarity (sort { ($a || 0) <=> ($b || 0) } keys %$by_rarity) {
+        next if ($rarity || 0) > $max_rarity;
+        push @list, @{ $by_rarity->{$rarity} };
+    }
+    return @list;
+}
+
+sub run_matches {
+    my ($proto, $probe, $response) = @_;
+    return undef unless $probe;
+
+    my @sets;
+    push @sets, $probe->{matches} if $probe->{matches};
+    if ($probe->{fallback}) {
+        for my $name (@{ $probe->{fallback} }) {
+            push @sets, $probes{$proto}{$name}{matches}
+                if $probes{$proto}{$name} && $probes{$proto}{$name}{matches};
+        }
+    }
+
+    my $soft;
+    for my $set (@sets) {
+        for my $m (@$set) {
+            next unless $m->{regex};
+            next unless $response =~ $m->{regex};
+            my @caps = ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+            my $vi = $m->{versioninfo} || {};
+            my $result = {
+                service => $m->{service},
+                product => (defined $vi->{p}   ? subst_caps($vi->{p},   @caps) : ''),
+                version => (defined $vi->{v}   ? subst_caps($vi->{v},   @caps) : ''),
+                cpe     => [ map { subst_caps($_, @caps) } @{ $vi->{cpe} || [] } ],
+                soft    => ((($m->{type} || '') eq 'softmatch') ? 1 : 0),
+            };
+            return $result unless $result->{soft};
+            $soft ||= $result;
+        }
+    }
+    return $soft;
+}
+
+sub read_response {
+    my ($sock, $timeout) = @_;
+    my $sel = IO::Select->new($sock);
+    my $buf = '';
+    if ($sel->can_read($timeout)) { sysread($sock, $buf, 4096); }
+    return defined $buf ? $buf : '';
+}
+
+sub send_tcp_probe {
+    my ($host, $port, $payload, $timeout) = @_;
+    my $sock = IO::Socket::INET->new(PeerAddr => $host, PeerPort => $port,
+                                     Proto => 'tcp', Timeout => $timeout) or return '';
+    print $sock $payload;
+    my $resp = read_response($sock, $timeout);
+    close($sock);
+    return $resp;
+}
+
+sub apply_match {
+    my ($f, $r) = @_;
+    $f->{service} = $r->{service};
+    $f->{product} = $r->{product};
+    $f->{version} = $r->{version};
+    $f->{cpe}     = $r->{cpe};
+}
+
+sub sanitize_banner {
+    my ($f) = @_;
+    $f->{banner} =~ s/[\r\n\t]+/ /g;
+    $f->{banner} =~ s/[^\x20-\x7e]/./g;
+    $f->{banner} = substr($f->{banner}, 0, 200);
+}
+
+sub identify_tcp {
+    my ($host, $f, $timeout, $max_rarity) = @_;
+    my $port = $f->{port};
+    my $banner = $f->{banner};
+    my $soft;
+
+    if (defined $banner && $banner ne '') {
+        my $r = run_matches('TCP', $probes{TCP}{NULL}, $banner);
+        if ($r) { if (!$r->{soft}) { apply_match($f, $r); return; } $soft = $r; }
+        for my $probe (port_probes('TCP', $port)) {
+            my $r2 = run_matches('TCP', $probe, $banner);
+            if ($r2) { if (!$r2->{soft}) { apply_match($f, $r2); return; } $soft ||= $r2; }
+        }
+    }
+
+    for my $probe (port_probes('TCP', $port, $max_rarity)) {
+        my $ps = $probe->{probestring};
+        next if !defined $ps || $ps eq '';
+        my $resp = send_tcp_probe($host, $port, decode_escapes($ps), $timeout);
+        next if $resp eq '';
+        my $r = run_matches('TCP', $probe, $resp);
+        if ($r) { if (!$r->{soft}) { apply_match($f, $r); return; } $soft ||= $r; }
+    }
+
+    if ($soft) { apply_match($f, $soft); return; }
+    $f->{service} = 'unknown';
+    $f->{cpe} = [];
+}
+
+sub identify_udp {
+    my ($f) = @_;
+    return unless $f->{state} eq 'open' && defined $f->{banner} && $f->{banner} ne '';
+    my $soft;
+    for my $probe (port_probes('UDP', $f->{port})) {
+        my $r = run_matches('UDP', $probe, $f->{banner});
+        if ($r) { if (!$r->{soft}) { apply_match($f, $r); return; } $soft ||= $r; }
+    }
+    apply_match($f, $soft) if $soft;
+}
+
+sub scan_one_port {
+    my ($host, $port, $timeout) = @_;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => $host,
+        PeerPort => $port,
+        Proto    => 'tcp',
+        Timeout  => $timeout,
+    );
+    return undef unless defined $sock;
+
+    my $banner = grab_banner($sock, $port, $timeout);
+    close($sock);
+    return {
+        port => $port, proto => 'tcp', state => 'open',
+        service => '', product => '', version => '', cpe => [],
+        banner => $banner,
+    };
+}
+
+sub result_to_line {
+    my ($r) = @_;
+    my $b = defined $r->{banner} ? $r->{banner} : '';
+    $b =~ s/\x1c/ /g;
+    return join("\x1c", $r->{port}, $r->{proto}, $r->{state}, $r->{service},
+                $r->{product}, $r->{version}, $b);
+}
+
+sub line_to_result {
+    my @f = split /\x1c/, $_[0], 7;
+    return {
+        port => $f[0], proto => $f[1], state => $f[2], service => $f[3],
+        product => $f[4], version => $f[5], cpe => [], banner => (defined $f[6] ? $f[6] : ''),
+    };
+}
+
+sub scan_worker {
+    my ($host, $queue, $results, $timeout, $proto) = @_;
+    while (defined(my $port = $queue->dequeue_nb)) {
+        my $r = $proto eq 'udp' ? scan_one_udp($host, $port, $timeout)
+                                : scan_one_port($host, $port, $timeout);
+        $results->enqueue(result_to_line($r)) if $r;
+    }
+}
+
+sub run_port_scan {
+    my ($host, %opt) = @_;
+    my $proto    = $opt{proto}   || 'tcp';
+    my $ports    = $opt{ports}   || ($proto eq 'udp' ? default_udp_ports() : default_ports());
+    my $timeout  = $opt{timeout} || 2;
+    my $nthreads = defined $opt{threads} ? $opt{threads} : 50;
+
+    my $scan_one = $proto eq 'udp' ? \&scan_one_udp : \&scan_one_port;
+
+    my @found;
+    if ($nthreads <= 1) {
+        for my $port (@$ports) {
+            my $r = $scan_one->($host, $port, $timeout);
+            if ($r) {
+                push @found, $r;
+                _psx_announce_port($r->{port}, $r->{proto});
+            }
+        }
+    }
+    else {
+        $nthreads = scalar(@$ports) if $nthreads > scalar(@$ports);
+        my $queue   = Thread::Queue->new(@$ports);
+        my $results = Thread::Queue->new();
+
+        my @pool;
+        for (1 .. $nthreads) {
+            push @pool, threads->create(\&scan_worker, $host, $queue, $results, $timeout, $proto);
+        }
+        $_->join for @pool;
+
+        while (defined(my $line = $results->dequeue_nb)) {
+            push @found, line_to_result($line);
+        }
+    }
+
+    if ($proto eq 'tcp') {
+        ensure_probes_loaded();
+        my $max_rarity = defined $opt{max_rarity} ? $opt{max_rarity} : 5;
+        for my $f (@found) {
+            identify_tcp($host, $f, $timeout, $max_rarity);
+            sanitize_banner($f);
+        }
+    }
+    elsif ($proto eq 'udp') {
+        ensure_probes_loaded();
+        for my $f (@found) {
+            identify_udp($f);
+            sanitize_banner($f);
+        }
+    }
+
+    @found = sort { $a->{port} <=> $b->{port} } @found;
+    return @found;
+}
+
+sub nikto_portscan_report {
+    my ($host) = @_;
+    my @common = (21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 3306, 3389, 8080, 8443);
+    my @found = run_port_scan($host, ports => \@common, timeout => 1, threads => 1, max_rarity => 0);
+
+    nprint("+ Port scan found " . scalar(@found) . " open TCP port(s) on $host");
+    for my $f (@found) {
+        my $ver = $f->{product} ne '' ? " ($f->{product} $f->{version})" : "";
+        nprint("+ Open port $f->{port}/tcp  $f->{service}$ver");
+    }
+    return \@found;
+}
+
+sub PortScanner_init {
+    my $id = {
+        name        => "portscanner",
+        full_name   => "Port Scanner and Vulnerability Intelligence",
+        author      => "Ihor Bulat",
+        description => "TCP/UDP port scan + nmap service detection, CVE mapping (NVD), "
+                     . "EPSS/KEV enrichment and AI triage; results are added to the Nikto report.",
+        hooks       => { recon => { method => \&portscan_recon, weight => 5 } },
+        copyright   => "2026 Ihor Bulat",
+    };
+    return $id;
+}
+
+sub _psx_truthy {
+    my ($v) = @_;
+    return (defined $v && $v =~ /^(1|y|yes|true|on)$/i) ? 1 : 0;
+}
+
+sub _psx_load_intel {
+    return 1 if defined &VulnIntel::assess;
+    my @dirs;
+    push @dirs, $CONFIGFILE{'PLUGINDIR'} if defined $CONFIGFILE{'PLUGINDIR'};
+    (my $here = __FILE__) =~ s/[^\/\\]+$//;
+    push @dirs, $here if $here ne '';
+    for my $d (@dirs) {
+        if (-f "$d/VulnIntel.pm") {
+            eval { require "$d/VulnIntel.pm"; require "$d/AiTriage.pm"; };
+            last;
+        }
+    }
+    return defined &VulnIntel::assess;
+}
+
+sub _psx_service_label {
+    my ($f) = @_;
+    my $name = $f->{service} && $f->{service} ne '' ? $f->{service} : 'unknown';
+    my $ver  = join(' ', grep { defined $_ && $_ ne '' } ($f->{product}, $f->{version}));
+    return $ver ne '' ? "$name $ver" : $name;
+}
+
+sub _psx_clean {
+    my ($s) = @_;
+    return $s unless defined $s && $s ne '';
+    $s =~ s/\]\]>/]] >/g;
+    return $s;
+}
+
+sub portscan_recon {
+    my ($mark, $parameters) = @_;
+
+    my $on = $CLI{portscan}
+          || (ref $parameters eq 'HASH' && $parameters->{enable});
+    return unless $on;
+
+    my $host = $mark->{hostname} || $mark->{ip} || $mark->{ident};
+    return unless defined $host && $host ne '';
+
+    eval {
+        my $tcp_ports;
+        if (defined $CLI{psports} && $CLI{psports} ne '') {
+            $tcp_ports = parse_ports($CLI{psports});
+        }
+        elsif ($CLI{psknown}) {
+            my %seen;
+            $seen{$_} = 1 for (@{ known_ports('TCP') }, @{ default_ports() });
+            $tcp_ports = [ sort { $a <=> $b } keys %seen ];
         }
         else {
-            $curent_sel = $sel;
-            $curent_sock = $sock;
+            $tcp_ports = default_ports();
         }
 
-        if ($curent_sel->can_read($current_probe->{"totalwaits"} // $defaultwaits)) {
-            my $buf;
-            sysread($curent_sock, $buf, 4096);
-            print "Received: $buf\n";
+        my $udp = $CLI{psudp} ? 1 : 0;
+        my $udp_ports = !$udp ? []
+                      : (defined $CLI{psports} && $CLI{psports} ne '')
+                        ? parse_ports($CLI{psports}) : default_udp_ports();
+
+        my $ai_provider = defined $CONFIGFILE{AI_PROVIDER} ? lc($CONFIGFILE{AI_PROVIDER}) : 'gemini';
+        my $ai_key = $ai_provider eq 'anthropic'
+            ? (defined $CONFIGFILE{ANTHROPIC_API_KEY} ? $CONFIGFILE{ANTHROPIC_API_KEY} : '')
+            : (defined $CONFIGFILE{GEMINI_API_KEY}    ? $CONFIGFILE{GEMINI_API_KEY}    : '');
+
+        my %opts = (
+            host        => $host,
+            tcp_ports   => $tcp_ports,
+            udp         => $udp,
+            udp_ports   => $udp_ports,
+            timeout     => (defined $CLI{pstimeout} ? $CLI{pstimeout} : 2),
+            max_rarity  => (defined $CLI{psrarity}  ? $CLI{psrarity}  : 5),
+            concurrency => undef,
+            want_intel  => 1,
+            top         => 10,
+            ai_provider => $ai_provider,
+            ai_key      => $ai_key,
+            ai_model    => (defined $CONFIGFILE{AI_MODEL} ? $CONFIGFILE{AI_MODEL} : ''),
+            nvd_key     => (defined $CONFIGFILE{NVD_API_KEY} ? $CONFIGFILE{NVD_API_KEY} : ''),
+        );
+
+        nprint("+ Port scanner: scanning " . scalar(@$tcp_ports)
+               . " TCP port(s) on $host in the background");
+
+        my $thr = eval { threads->create(\&_psx_async_pipeline, \%opts) };
+        if ($thr) {
+            $PSX_ASYNC{ _psx_mark_key($mark) } = { thr => $thr };
         }
         else {
-            # Timeout expired
-            print "No data received in 5 seconds\n";
+            _psx_insert_results($mark, _psx_async_pipeline(\%opts));
         }
-    } while (1);
+    };
+    if ($@) {
+        nprint("- Port scanner error: $@");
+    }
+}
+
+sub _psx_mark_key {
+    my ($m) = @_;
+    return (defined $m->{ident} && $m->{ident} ne '') ? $m->{ident}
+         : ($m->{hostname} || $m->{ip} || 'target');
+}
+
+sub _psx_async_pipeline {
+    my ($opts) = @_;
+    my %out = (services => [], triage => undef, error => undef);
+    require Time::HiRes;
+    my $t0 = Time::HiRes::time();
+    eval {
+        my @services = _psx_scan_and_detect($opts);
+        if ($opts->{want_intel} && _psx_load_intel()) {
+            my $top = $opts->{top} || 10;
+            for my $f (@services) {
+                next unless @{ $f->{cpe} || [] };
+                $f->{cves} = VulnIntel::assess($f, top => $top, nvd_key => $opts->{nvd_key});
+            }
+            my @with = grep { $_->{cves} && @{ $_->{cves} } } @services;
+            if (@with && defined $opts->{ai_key} && $opts->{ai_key} ne '') {
+                $out{triage} = AiTriage::triage(\@with,
+                                                provider => $opts->{ai_provider},
+                                                key      => $opts->{ai_key},
+                                                model    => $opts->{ai_model});
+            }
+        }
+        $out{services} = \@services;
+        1;
+    } or do { $out{error} = ($@ || 'unknown error'); chomp $out{error}; };
+    $out{duration} = Time::HiRes::time() - $t0;
+    return \%out;
+}
+
+sub _psx_scan_and_detect {
+    my ($opts) = @_;
+    my $host = $opts->{host};
+    my @services;
+
+    my @open = eval {
+        scan_ports_nb($host, $opts->{tcp_ports},
+                      timeout => $opts->{timeout}, concurrency => $opts->{concurrency});
+    };
+    if ($@) {
+        @services = run_port_scan($host, ports => $opts->{tcp_ports},
+                                  timeout => $opts->{timeout}, threads => 1,
+                                  max_rarity => $opts->{max_rarity});
+    }
+    else {
+        ensure_probes_loaded();
+        for my $port (@open) {
+            my $f = scan_one_port($host, $port, $opts->{timeout}) or next;
+            identify_tcp($host, $f, $opts->{timeout}, $opts->{max_rarity});
+            sanitize_banner($f);
+            push @services, $f;
+        }
+    }
+
+    if ($opts->{udp} && @{ $opts->{udp_ports} || [] }) {
+        push @services, run_port_scan($host, proto => 'udp', ports => $opts->{udp_ports},
+                                      timeout => $opts->{timeout}, threads => 1);
+    }
+
+    return sort { $a->{port} <=> $b->{port} } @services;
+}
+
+sub _psx_announce_port {
+    my ($port, $proto) = @_;
+    $proto ||= 'tcp';
+    local $| = 1;
+    print "+ Port scanner: discovered open port $port/$proto\n";
+}
+
+sub scan_ports_nb {
+    my ($host, $ports, %opt) = @_;
+    my $timeout = $opt{timeout} || 2;
+    my $cap = ($^O =~ /Win32|cygwin|msys/i) ? 64 : 1000;
+    my $concurrency = $opt{concurrency} || $cap;
+    $concurrency = $cap if $concurrency > $cap;
+    $concurrency = 1    if $concurrency < 1;
+
+    my $iaddr = inet_aton($host);
+    die "cannot resolve host '$host'\n" unless defined $iaddr;
+    my $proto = getprotobyname('tcp') || 6;
+    require Time::HiRes;
+
+    my @queue = @$ports;
+    my %live;
+    my $wsel = IO::Select->new;
+    my $esel = IO::Select->new;
+    my @open;
+
+    while (@queue || %live) {
+        while (@queue && scalar(keys %live) < $concurrency) {
+            my $sock;
+            unless (socket($sock, PF_INET, SOCK_STREAM, $proto)) {
+                last if %live;
+                die "socket(): $!\n";
+            }
+            my $port = shift @queue;
+            { my $nb = 1; ioctl($sock, 0x8004667e, \$nb); }
+            if (connect($sock, sockaddr_in($port, $iaddr))) {
+                push @open, $port;
+                _psx_announce_port($port);
+                close $sock;
+                next;
+            }
+            my $fn = fileno($sock);
+            $live{$fn} = { sock => $sock, port => $port,
+                           deadline => Time::HiRes::time() + $timeout };
+            $wsel->add($sock);
+            $esel->add($sock);
+        }
+
+        if (%live) {
+            my (undef, $w, $e) = IO::Select->select(undef, $wsel, $esel, 0.2);
+            for my $sock (@{ $w || [] }) {
+                my $info = delete $live{ fileno($sock) } or next;
+                $wsel->remove($sock); $esel->remove($sock);
+                my $so = getsockopt($sock, SOL_SOCKET, SO_ERROR);
+                my $errno = defined $so ? unpack('l', $so) : 0;
+                if ($errno == 0) {
+                    push @open, $info->{port};
+                    _psx_announce_port($info->{port});
+                }
+                close $sock;
+            }
+            for my $sock (@{ $e || [] }) {
+                my $info = delete $live{ fileno($sock) } or next;
+                $wsel->remove($sock); $esel->remove($sock);
+                close $sock;
+            }
+
+            my $now = Time::HiRes::time();
+            for my $fn (keys %live) {
+                next if $live{$fn}{deadline} > $now;
+                my $info = delete $live{$fn};
+                $wsel->remove($info->{sock}); $esel->remove($info->{sock});
+                close $info->{sock};
+            }
+        }
+    }
+    return sort { $a <=> $b } @open;
+}
+
+sub _psx_add_intel_findings {
+    my ($mark, $services, $triage) = @_;
+    return unless ref $services eq 'ARRAY';
+    for my $f (@$services) {
+        for my $c (@{ $f->{cves} || [] }) {
+            add_vulnerability($mark, _psx_clean(_psx_cve_message($f, $c)),
+                              999701, $c->{url}, 'GET', '/');
+        }
+    }
+    return unless $triage;
+    my %ctx;
+    for my $f (@$services) {
+        $ctx{ $_->{id} } = "$f->{port}/$f->{proto} " . ($f->{service} || '')
+          for @{ $f->{cves} || [] };
+    }
+    add_vulnerability($mark, _psx_clean("AI triage summary: " . $triage->{summary}),
+                      999702, '', 'GET', '/')
+      if defined $triage->{summary} && $triage->{summary} ne '';
+    for my $it (@{ $triage->{items} || [] }) {
+        my $where = $ctx{ $it->{cve} } ? " ($ctx{$it->{cve}})" : '';
+        my $m = "AI triage [$it->{priority}] $it->{cve}$where: "
+              . "$it->{rationale} Remediation: $it->{remediation}";
+        add_vulnerability($mark, _psx_clean($m), 999703,
+                          "https://nvd.nist.gov/vuln/detail/$it->{cve}", 'GET', '/');
+    }
+}
+
+sub _psx_insert_results {
+    my ($mark, $res) = @_;
+    return unless ref $res eq 'HASH';
+    nprint("- Port scanner error: $res->{error}") if $res->{error};
+    my $services = $res->{services} || [];
+    for my $f (@$services) {
+        my $msg = "Open port $f->{port}/$f->{proto}: " . _psx_service_label($f);
+        my @appcpe = grep { m{^cpe:/a:} } @{ $f->{cpe} || [] };
+        $msg .= "  [" . join(' ', @appcpe) . "]" if @appcpe;
+        add_vulnerability($mark, _psx_clean($msg), 999700, '', 'GET', '/');
+    }
+    _psx_add_intel_findings($mark, $services, $res->{triage});
+    _psx_stash_html($res);
+
+    my $n   = scalar(@$services);
+    my $dur = defined $res->{duration} ? sprintf("%.1f", $res->{duration}) : '?';
+    nprint("+ Port scanner: $n open port(s), full pipeline (scan -> CVE -> AI) in ${dur}s");
+}
+
+sub _psx_stash_html {
+    my ($res) = @_;
+    my $services = $res->{services} || [];
+    my $triage   = $res->{triage};
+    my %ai;
+    if (ref $triage eq 'HASH') {
+        for my $it (@{ $triage->{items} || [] }) {
+            $ai{ uc($it->{cve}) } = $it if defined $it->{cve};
+        }
+    }
+    $VARIABLES{'psx_report'} = {
+        services   => $services,
+        ai         => \%ai,
+        summary    => (ref $triage eq 'HASH' ? ($triage->{summary} || '') : ''),
+        model      => (ref $triage eq 'HASH' ? ($triage->{model}   || '') : ''),
+        open_ports => scalar(@$services),
+        duration   => $res->{duration},
+    };
+}
+
+sub portscan_collect {
+    my ($mark) = @_;
+    return unless %PSX_ASYNC;
+    my $job = delete $PSX_ASYNC{ _psx_mark_key($mark) };
+    return unless $job && $job->{thr};
+    my $res = eval { $job->{thr}->join };
+    if (!$res || ref $res ne 'HASH') {
+        nprint("- Port scanner: background pipeline did not complete"
+               . ($@ ? ": $@" : ''));
+        return;
+    }
+    _psx_insert_results($mark, $res);
+}
+
+END {
+    for my $k (keys %PSX_ASYNC) {
+        my $job = delete $PSX_ASYNC{$k};
+        next unless $job && $job->{thr};
+        eval { $job->{thr}->detach; };
+    }
+}
+
+sub _psx_cve_message {
+    my ($f, $c) = @_;
+    my $epss = defined $c->{epss} ? sprintf("%.0f%%", $c->{epss} * 100) : 'n/a';
+    my @sig  = ("CVSS " . (defined $c->{cvss} ? $c->{cvss} : '?')
+                . ($c->{severity} ? " $c->{severity}" : ''),
+                "EPSS $epss");
+    push @sig, "CISA KEV"        if $c->{kev};
+    push @sig, "public exploit"  if $c->{poc};
+    my $sum = $c->{summary} || '';
+    $sum = substr($sum, 0, 160) . '...' if length($sum) > 160;
+    my $msg = _psx_service_label($f) . " ($f->{port}/$f->{proto}): $c->{id} ("
+            . join(', ', @sig) . ")";
+    $msg .= " - $sum" if $sum ne '';
+    return $msg;
 }
 
 1;

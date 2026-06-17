@@ -82,11 +82,16 @@ sub html_host_end {
     my $html = html_change_vars($TEMPLATES{'htm_end'}, $mark);
     print $handle "$html\n";
 
+    my $psx = psx_section_html();
+    print $handle $psx if defined $psx && $psx ne '';
+
     return;
 }
 ###############################################################################
 sub html_item {
     my ($handle, $mark, $item) = @_;
+    my $nid = defined $item->{'nikto_id'} ? $item->{'nikto_id'} : 0;
+    return if $nid >= 999700 && $nid <= 999799;
     my $html = html_change_vars($TEMPLATES{'htm_host_item'}, $mark, $item);
     print $handle "$html\n";
 
@@ -145,6 +150,18 @@ sub html_change_vars {
     if ($variables{"#TEMPL_LINK_NAME#"} !~ /\/$/) { $variables{"#TEMPL_LINK_NAME#"} .= '/'; }
 
     $variables{"#ID#"} = $item->{'nikto_id'};
+
+    my $psx = $VARIABLES{'psx_report'};
+    if (ref $psx eq 'HASH' && @{ $psx->{services} || [] }) {
+        my $np = defined $psx->{open_ports} ? $psx->{open_ports} : scalar(@{ $psx->{services} });
+        my $pd = defined $psx->{duration} ? sprintf("%.1f s", $psx->{duration}) : 'n/a';
+        $variables{"#TEMPL_PSX_ROWS#"} =
+            "<tr><td class=\"k\">Open ports</td><td>$np</td></tr>"
+          . "<tr><td class=\"k\">Port-scan pipeline</td><td>$pd <span style=\"color:#6b7280\">(scan&rarr;CVE&rarr;AI)</span></td></tr>";
+    }
+    else {
+        $variables{"#TEMPL_PSX_ROWS#"} = '';
+    }
 
     # Scanner Messages Handling
     $variables{"#TEMPL_SMMSG#"} = $item->{'message'};
@@ -231,6 +248,96 @@ sub simple_enc {
     $var =~ s/>/&gt;/g;
     $var =~ s/"/&quot;/g;
     return $var;
+}
+
+###############################################################################
+sub _enc { my $s = shift; return (defined $s && $s ne '') ? simple_enc($s) : ''; }
+
+sub psx_svc_label {
+    my ($f) = @_;
+    my $n = ($f->{service} && $f->{service} ne '') ? $f->{service} : 'unknown';
+    my $v = join(' ', grep { defined $_ && $_ ne '' } ($f->{product}, $f->{version}));
+    return $v ne '' ? "$n $v" : $n;
+}
+
+sub psx_cve_panel {
+    my ($c, $ai) = @_;
+    my $id    = $c->{id} || '';
+    my $prio  = lc($c->{priority} || 'low');
+    my $score = defined $c->{score} ? int($c->{score}) : 0;
+    my $cvss  = defined $c->{cvss} ? $c->{cvss} : '?';
+    my $sev   = $c->{severity} || '';
+    my $epss  = defined $c->{epss} ? sprintf("%.0f%%", $c->{epss} * 100) : 'n/a';
+
+    my @meta = ("CVSS $cvss" . ($sev ? " $sev" : ''), "EPSS $epss");
+    push @meta, "KEV" if $c->{kev};
+    push @meta, "PoC" if $c->{poc};
+    my $meta = join(' &middot; ', @meta);
+
+    my $body = '';
+    my $a = $ai->{ uc $id };
+    if ($a) {
+        $body .= "<div class=\"ai\"><strong>AI analysis:</strong> " . _enc($a->{rationale});
+        $body .= "<br><strong>Remediation:</strong> " . _enc($a->{remediation})
+            if defined $a->{remediation} && $a->{remediation} ne '';
+        $body .= "</div>";
+    }
+    elsif (defined $c->{summary} && $c->{summary} ne '') {
+        $body .= "<p>" . _enc($c->{summary}) . "</p>";
+    }
+
+    my @links;
+    for my $u (@{ $c->{exploit_urls} || [] }) {
+        next unless defined $u && $u ne '';
+        push @links, "<a class=\"exploit\" href=\"" . _enc($u) . "\">Public exploit &#8599;</a>";
+        last;
+    }
+    my $nvd = $c->{url} || "https://nvd.nist.gov/vuln/detail/$id";
+    push @links, "<a href=\"" . _enc($nvd) . "\">NVD detail</a>";
+    $body .= "<p class=\"links\">" . join(' &middot; ', @links) . "</p>";
+
+    return "<details class=\"vuln\">"
+         . "<summary>"
+         . "<span class=\"badge $prio\">" . ucfirst($prio) . " &middot; $score</span>"
+         . "<span class=\"vuln-id\">" . _enc($id) . "</span>"
+         . "<span class=\"vuln-meta\">$meta</span>"
+         . "</summary>"
+         . "<div class=\"vuln-body\">$body</div>"
+         . "</details>\n";
+}
+
+sub psx_section_html {
+    my $data = $VARIABLES{'psx_report'};
+    return '' unless ref $data eq 'HASH';
+    my $services = $data->{services} || [];
+    return '' unless @$services;
+    my $ai  = $data->{ai} || {};
+    my $out = '';
+
+    if (defined $data->{summary} && $data->{summary} ne '') {
+        $out .= "<div class=\"card\" data-pane=\"psx\">"
+              . "<div class=\"msg\">AI triage summary</div>"
+              . "<div class=\"ai\">" . _enc($data->{summary}) . "</div>"
+              . "</div>\n";
+    }
+
+    for my $f (@$services) {
+        my $cves  = $f->{cves} || [];
+        my $count = scalar(@$cves);
+        my $clbl  = $count == 1 ? "1 CVE" : "$count CVEs";
+        my $cpe   = join(' ', grep { m{^cpe:/a:} } @{ $f->{cpe} || [] });
+        $out .= "<div class=\"card port\" data-pane=\"psx\">";
+        $out .= "<div class=\"port-head\">"
+              . "<span class=\"port-num\">" . _enc("$f->{port}/$f->{proto}") . "</span> "
+              . "<span class=\"svc\">" . _enc(psx_svc_label($f)) . "</span>"
+              . "<span class=\"cve-count\">$clbl</span>";
+        $out .= "<div class=\"cpe\">" . _enc($cpe) . "</div>" if $cpe ne '';
+        $out .= "</div>";
+        $out .= "<div class=\"no-cve\">No CVEs mapped to this service.</div>" unless @$cves;
+        $out .= psx_cve_panel($_, $ai) for @$cves;
+        $out .= "</div>\n";
+    }
+    return $out;
 }
 
 1;

@@ -637,6 +637,12 @@ sub general_config {
                "404code=s"        => \$CLI{'404code'},
                "ipv6"             => \$CLI{'ipv6'},
                "ipv4"             => \$CLI{'ipv4'},
+               "Portscan"         => \$CLI{'portscan'},
+               "Psports=s"        => \$CLI{'psports'},
+               "Psknown"          => \$CLI{'psknown'},
+               "Pstimeout=f"      => \$CLI{'pstimeout'},
+               "Psrarity=i"       => \$CLI{'psrarity'},
+               "Psudp"            => \$CLI{'psudp'},
                )
       or usage();
 
@@ -3031,6 +3037,12 @@ sub usage {
        -vhost+            Virtual host (for Host header)
        -404code           Ignore these HTTP codes as negative responses (always). Format is \"302,301\".
        -404string         Ignore this string in response body content as negative response (always). Can be a regular expression.
+       -Portscan          Port scan + service/CVE/AI analysis (off by default; scans the top 100 ports)
+       -Psports+          Ports to scan instead of the top 100 (e.g. 1-1024 or 22,80,443)
+       -Psknown           Scan all known service ports (ignored if -Psports is given)
+       -Pstimeout+        Port connect timeout, seconds (default 2; lower is faster for big ranges)
+       -Psrarity+         Service-detection depth, 0-9 (default 5)
+       -Psudp             Also scan common UDP ports
    		+ requires a value\n\n";
 
     check_modules();

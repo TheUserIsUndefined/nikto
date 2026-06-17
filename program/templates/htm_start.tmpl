@@ -1,47 +1,101 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
  <meta http-equiv="Content-Type" content="text/html;charset=utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
  <title>Nikto Report</title>
- <style type="text/css">
-  .dataTable
-  {
-   font-family: tahoma, sans-serif;
-   font-size: 11pt; 
-   font-weight: normal; 
-   color: #000066;
-   background: #EEEEEE;
-   border: thin solid black;
-   width: 95%;
-  }
-  .headerTable
-  {
-   font-family: tahoma, sans-serif;
-   font-size: 15pt; 
-   font-weight: normal; 
-   color: white;
-   background: #000066;
-   border: thin solid black;
-   width: 300px;
-  }
-  .column-head
-  {
-   width: 15em;
-   font-weight:bold;
-   vertical-align: top;
-  }
-  .copyright
-  {
-   font-family: tahoma, sans-serif;
-   font-size: 10pt;
-   font-weight: normal;
-   font-style: italic;
-   color: black;
-  }
-  body
-  {
-   background: white;
-  }
+ <style>
+  :root { --accent:#1f3b73; --line:#dfe3eb; --muted:#6b7280; --bg:#f6f7f9; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px; background:var(--bg);
+         font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+         color:#1b1f27; font-size:14px; line-height:1.5; }
+  .wrap { max-width:1000px; margin:0 auto; }
+  h1 { font-size:20px; margin:0 0 16px; color:var(--accent); }
+  .tabs { display:flex; flex-wrap:wrap; gap:4px; border-bottom:2px solid var(--accent); margin-bottom:16px; }
+  .tab { border:1px solid var(--line); border-bottom:none; background:#eceef2; color:#33415c;
+         padding:9px 16px; font-size:14px; cursor:pointer; border-radius:6px 6px 0 0; }
+  .tab:hover { background:#e2e6ee; }
+  .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
+  .tabpane { display:none; }
+  [data-pane] { display:none; }
+  h2 { font-size:16px; margin:4px 0 14px; color:var(--accent); }
+  .card { background:#fff; border:1px solid var(--line); border-radius:8px;
+          padding:14px 16px; margin:0 0 12px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+  .card .msg { font-size:14.5px; font-weight:600; margin-bottom:8px; color:#11151c; }
+  .card .ref { margin-top:8px; font-size:13px; color:var(--muted); }
+  .card h3 { font-size:14px; margin:0 0 10px; color:var(--accent); }
+  table.kv { width:100%; border-collapse:collapse; }
+  table.kv td { padding:4px 8px; vertical-align:top; border-top:1px solid #f0f1f4; }
+  table.kv tr:first-child td { border-top:none; }
+  td.k { width:160px; color:var(--muted); font-weight:600; white-space:nowrap; }
+  a { color:#1456b8; text-decoration:none; word-break:break-all; }
+  a:hover { text-decoration:underline; }
+  .empty { color:var(--muted); font-style:italic; }
+  .footer { color:var(--muted); font-size:12px; margin-top:24px; }
+  .card.port { padding:0; overflow:hidden; }
+  .port-head { background:#eef1f6; padding:11px 16px; border-bottom:1px solid var(--line); }
+  .port-head .port-num { font-weight:700; color:var(--accent); }
+  .port-head .svc { color:#33415c; }
+  .port-head .cve-count { float:right; color:var(--muted); font-size:13px; font-weight:600; }
+  .port-head .cpe { color:var(--muted); font-size:12px; margin-top:3px; word-break:break-all; }
+  details.vuln { border-top:1px solid #eef0f3; }
+  details.vuln > summary { cursor:pointer; padding:10px 16px; display:flex; align-items:center; gap:10px; list-style:none; }
+  details.vuln > summary::-webkit-details-marker { display:none; }
+  details.vuln > summary::marker { content:""; }
+  details.vuln > summary::before { content:"\25B6"; color:#9aa3b2; font-size:10px; flex:0 0 auto; transition:transform .15s; }
+  details.vuln[open] > summary::before { transform:rotate(90deg); }
+  details.vuln > summary:hover { background:#f7f9fc; }
+  details.vuln[open] > summary { background:#f2f5fa; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:11px; font-size:12px; font-weight:700; color:#fff; white-space:nowrap; }
+  .badge.critical { background:#b00020; }
+  .badge.high { background:#d9531e; }
+  .badge.medium { background:#b8860b; }
+  .badge.low { background:#5a7d9a; }
+  .vuln-id { font-weight:600; }
+  .vuln-meta { margin-left:auto; color:var(--muted); font-size:12.5px; white-space:nowrap; }
+  .vuln-body { padding:2px 16px 14px; font-size:13.5px; }
+  .vuln-body .ai { background:#f6f8fb; border-left:3px solid var(--accent); padding:8px 12px; border-radius:0 6px 6px 0; margin:6px 0; }
+  .vuln-body .links a { margin-right:4px; }
+  .vuln-body .links a.exploit { color:#b00020; font-weight:600; }
+  .no-cve { padding:11px 16px; color:var(--muted); font-style:italic; }
  </style>
+ <noscript><style>.tabs{display:none} .tabpane{display:block!important} [data-pane]{display:block!important}</style></noscript>
+ <script>
+  function showTab(name){
+    var p=document.querySelectorAll('.tabpane');
+    for(var i=0;i<p.length;i++){ p[i].style.display=(p[i].id==='tab-'+name)?'block':'none'; }
+    var t=document.querySelectorAll('.tab');
+    for(var k=0;k<t.length;k++){ t[k].className=(t[k].getAttribute('data-tab')===name)?'tab active':'tab'; }
+  }
+  document.addEventListener('DOMContentLoaded', function(){
+    var b=document.querySelectorAll('[data-pane]');
+    for(var i=0;i<b.length;i++){
+      var d=document.getElementById('tab-'+b[i].getAttribute('data-pane'));
+      if(d){ d.appendChild(b[i]); b[i].removeAttribute('data-pane'); }
+    }
+    var ids=['nikto','psx','host','scan'];
+    for(var j=0;j<ids.length;j++){
+      var c=document.getElementById('tab-'+ids[j]);
+      if(c && c.querySelectorAll('.card').length===0){
+        var e=document.createElement('p'); e.className='empty';
+        e.textContent='Nothing reported in this section.'; c.appendChild(e);
+      }
+    }
+    showTab('nikto');
+  });
+ </script>
 </head>
 <body>
+<div class="wrap">
+<h1>Nikto Scan Report</h1>
+<div class="tabs">
+ <button class="tab active" data-tab="nikto" onclick="showTab('nikto')">Nikto scan</button>
+ <button class="tab" data-tab="psx" onclick="showTab('psx')">Port scan</button>
+ <button class="tab" data-tab="host" onclick="showTab('host')">Host summary</button>
+ <button class="tab" data-tab="scan" onclick="showTab('scan')">Scan summary</button>
+</div>
+<div id="tab-nikto" class="tabpane"><h2>Nikto scan findings</h2></div>
+<div id="tab-psx" class="tabpane"><h2>Port scan &amp; CVE / AI findings</h2></div>
+<div id="tab-host" class="tabpane"><h2>Host summary</h2></div>
+<div id="tab-scan" class="tabpane"><h2>Scan summary</h2></div>

@@ -1,24 +1,9 @@
-<table class="dataTable">
-  <tr>
-    <td class="column-head">URI</td>
-    <td>#TEMPL_URI#</td>
-  </tr>
-  <tr>
-    <td class="column-head">HTTP Method</td>
-    <td>#TEMPL_HTTP_METHOD#</td>
-  </tr>
-  <tr>
-    <td class="column-head">Description</td>
-    <td>#TEMPL_MSG#</td>
-  </tr>
-  <tr>
-    <td class="column-head">Test Links</td>
-    <td>
-      <a href="#TEMPL_ITEM_NAME_LINK#">#TEMPL_ITEM_NAME_LINK#</a><br>
-      <a href="#TEMPL_ITEM_IP_LINK#">#TEMPL_ITEM_IP_LINK#</a>
-    </td>
-  </tr>
-  <tr>
-    <td class="column-head">References</td>
-    <td>#TEMPL_REFERENCES#</td>
-</table>
+<div class="card" data-pane="nikto">
+ <div class="msg">#TEMPL_MSG#</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>#TEMPL_URI#</td></tr>
+  <tr><td class="k">HTTP Method</td><td>#TEMPL_HTTP_METHOD#</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="#TEMPL_ITEM_NAME_LINK#">#TEMPL_ITEM_NAME_LINK#</a><br><a href="#TEMPL_ITEM_IP_LINK#">#TEMPL_ITEM_IP_LINK#</a></td></tr>
+  <tr><td class="k">References</td><td>#TEMPL_REFERENCES#</td></tr>
+ </table>
+</div>

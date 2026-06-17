@@ -5189,7 +5189,8 @@ sub _stream_socket_open {
             
             if ( !$R ) {
                 return _stream_err( $xr, 1, 'can\'t connect (connect error)' )
-                  if ( $! != EINPROGRESS && $! != EWOULDBLOCK );
+                  if ( $! != EINPROGRESS && $! != EWOULDBLOCK
+                    && ( $^E + 0 ) != 10035 && ( $^E + 0 ) != 10036 );
                 vec( $vin, fileno( $xr->{sock} ), 1 ) = 1;
                 return _stream_err( $xr, 1, 'can\'t connect (timeout)' )
                   if ( !select( undef, $vin, $vin, $xr->{timeout} )

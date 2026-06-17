@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+ <meta http-equiv="Content-Type" content="text/html;charset=utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Nikto Report</title>
+ <style>
+  :root { --accent:#1f3b73; --line:#dfe3eb; --muted:#6b7280; --bg:#f6f7f9; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px; background:var(--bg);
+         font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+         color:#1b1f27; font-size:14px; line-height:1.5; }
+  .wrap { max-width:1000px; margin:0 auto; }
+  h1 { font-size:20px; margin:0 0 16px; color:var(--accent); }
+  .tabs { display:flex; flex-wrap:wrap; gap:4px; border-bottom:2px solid var(--accent); margin-bottom:16px; }
+  .tab { border:1px solid var(--line); border-bottom:none; background:#eceef2; color:#33415c;
+         padding:9px 16px; font-size:14px; cursor:pointer; border-radius:6px 6px 0 0; }
+  .tab:hover { background:#e2e6ee; }
+  .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
+  .tabpane { display:none; }
+  [data-pane] { display:none; }
+  h2 { font-size:16px; margin:4px 0 14px; color:var(--accent); }
+  .card { background:#fff; border:1px solid var(--line); border-radius:8px;
+          padding:14px 16px; margin:0 0 12px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+  .card .msg { font-size:14.5px; font-weight:600; margin-bottom:8px; color:#11151c; }
+  .card .ref { margin-top:8px; font-size:13px; color:var(--muted); }
+  .card h3 { font-size:14px; margin:0 0 10px; color:var(--accent); }
+  table.kv { width:100%; border-collapse:collapse; }
+  table.kv td { padding:4px 8px; vertical-align:top; border-top:1px solid #f0f1f4; }
+  table.kv tr:first-child td { border-top:none; }
+  td.k { width:160px; color:var(--muted); font-weight:600; white-space:nowrap; }
+  a { color:#1456b8; text-decoration:none; word-break:break-all; }
+  a:hover { text-decoration:underline; }
+  .empty { color:var(--muted); font-style:italic; }
+  .footer { color:var(--muted); font-size:12px; margin-top:24px; }
+  .card.port { padding:0; overflow:hidden; }
+  .port-head { background:#eef1f6; padding:11px 16px; border-bottom:1px solid var(--line); }
+  .port-head .port-num { font-weight:700; color:var(--accent); }
+  .port-head .svc { color:#33415c; }
+  .port-head .cve-count { float:right; color:var(--muted); font-size:13px; font-weight:600; }
+  .port-head .cpe { color:var(--muted); font-size:12px; margin-top:3px; word-break:break-all; }
+  details.vuln { border-top:1px solid #eef0f3; }
+  details.vuln > summary { cursor:pointer; padding:10px 16px; display:flex; align-items:center; gap:10px; list-style:none; }
+  details.vuln > summary::-webkit-details-marker { display:none; }
+  details.vuln > summary::marker { content:""; }
+  details.vuln > summary::before { content:"\25B6"; color:#9aa3b2; font-size:10px; flex:0 0 auto; transition:transform .15s; }
+  details.vuln[open] > summary::before { transform:rotate(90deg); }
+  details.vuln > summary:hover { background:#f7f9fc; }
+  details.vuln[open] > summary { background:#f2f5fa; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:11px; font-size:12px; font-weight:700; color:#fff; white-space:nowrap; }
+  .badge.critical { background:#b00020; }
+  .badge.high { background:#d9531e; }
+  .badge.medium { background:#b8860b; }
+  .badge.low { background:#5a7d9a; }
+  .vuln-id { font-weight:600; }
+  .vuln-meta { margin-left:auto; color:var(--muted); font-size:12.5px; white-space:nowrap; }
+  .vuln-body { padding:2px 16px 14px; font-size:13.5px; }
+  .vuln-body .ai { background:#f6f8fb; border-left:3px solid var(--accent); padding:8px 12px; border-radius:0 6px 6px 0; margin:6px 0; }
+  .vuln-body .links a { margin-right:4px; }
+  .vuln-body .links a.exploit { color:#b00020; font-weight:600; }
+  .no-cve { padding:11px 16px; color:var(--muted); font-style:italic; }
+ </style>
+ <noscript><style>.tabs{display:none} .tabpane{display:block!important} [data-pane]{display:block!important}</style></noscript>
+ <script>
+  function showTab(name){
+    var p=document.querySelectorAll('.tabpane');
+    for(var i=0;i<p.length;i++){ p[i].style.display=(p[i].id==='tab-'+name)?'block':'none'; }
+    var t=document.querySelectorAll('.tab');
+    for(var k=0;k<t.length;k++){ t[k].className=(t[k].getAttribute('data-tab')===name)?'tab active':'tab'; }
+  }
+  document.addEventListener('DOMContentLoaded', function(){
+    var b=document.querySelectorAll('[data-pane]');
+    for(var i=0;i<b.length;i++){
+      var d=document.getElementById('tab-'+b[i].getAttribute('data-pane'));
+      if(d){ d.appendChild(b[i]); b[i].removeAttribute('data-pane'); }
+    }
+    var ids=['nikto','psx','host','scan'];
+    for(var j=0;j<ids.length;j++){
+      var c=document.getElementById('tab-'+ids[j]);
+      if(c && c.querySelectorAll('.card').length===0){
+        var e=document.createElement('p'); e.className='empty';
+        e.textContent='Nothing reported in this section.'; c.appendChild(e);
+      }
+    }
+    showTab('nikto');
+  });
+ </script>
+</head>
+<body>
+<div class="wrap">
+<h1>Nikto Scan Report</h1>
+<div class="tabs">
+ <button class="tab active" data-tab="nikto" onclick="showTab('nikto')">Nikto scan</button>
+ <button class="tab" data-tab="psx" onclick="showTab('psx')">Port scan</button>
+ <button class="tab" data-tab="host" onclick="showTab('host')">Host summary</button>
+ <button class="tab" data-tab="scan" onclick="showTab('scan')">Scan summary</button>
+</div>
+<div id="tab-nikto" class="tabpane"><h2>Nikto scan findings</h2></div>
+<div id="tab-psx" class="tabpane"><h2>Port scan &amp; CVE / AI findings</h2></div>
+<div id="tab-host" class="tabpane"><h2>Host summary</h2></div>
+<div id="tab-scan" class="tabpane"><h2>Scan summary</h2></div>
+<div class="card" data-pane="host">
+ <a name="0"></a>
+ <table class="kv">
+  <tr><td class="k">Target IP</td><td>127.0.0.1</td></tr>
+  <tr><td class="k">Target hostname</td><td>127.0.0.1</td></tr>
+  <tr><td class="k">Target Port</td><td>80</td></tr>
+  <tr><td class="k">HTTP Server</td><td></td></tr>
+  <tr><td class="k">Site Link (Name)</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">Site Link (IP)</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/: Retrieved x-powered-by header: PHP/5.2.4-2ubuntu5.10.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/: The X-Content-Type-Options header is not set. This could allow the user agent to render the content of the site in a different fashion to the MIME type.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td><a href='https://www.netsparker.com/web-vulnerability-scanner/vulnerabilities/missing-content-type-header/'>https://www.netsparker.com/web-vulnerability-scanner/vulnerabilities/missing-content-type-header/</a></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/: Suggested security header missing: strict-transport-security.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td><a href='https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security'>https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security</a></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/: Suggested security header missing: x-content-type-options.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td><a href='https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Content-Type-Options'>https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Content-Type-Options</a></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/: Suggested security header missing: referrer-policy.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td><a href='https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Referrer-Policy'>https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Referrer-Policy</a></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/: Suggested security header missing: permissions-policy.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td><a href='https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy'>https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy</a></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/: Suggested security header missing: content-security-policy.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td><a href='https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP'>https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP</a></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/index: Uncommon header(s) 'tcn' found, with contents: list.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/index</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/index">http://127.0.0.1:80/index</a><br><a href="http://127.0.0.1:80/index">http://127.0.0.1:80/index</a></td></tr>
+  <tr><td class="k">References</td><td></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/index: Apache mod_negotiation is enabled with MultiViews, which allows attackers to easily brute force file names. The following alternatives for 'index' were found: index.php.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/index</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/index">http://127.0.0.1:80/index</a><br><a href="http://127.0.0.1:80/index">http://127.0.0.1:80/index</a></td></tr>
+  <tr><td class="k">References</td><td><a href='http://www.wisec.it/sectou.php?id=4698ebdc59d15,https://exchange.xforce.ibmcloud.com/vulnerabilities/8275'>http://www.wisec.it/sectou.php?id=4698ebdc59d15,https://exchange.xforce.ibmcloud.com/vulnerabilities/8275</a></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">Apache/2.2.8 appears to be outdated (current is at least 2.4.63). Apache 2.2.34 is the EOL for the 2.x branch.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>HEAD</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/: Web Server returns a valid response with junk HTTP methods which may cause false positives.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>TTKOKXGP</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">/: HTTP TRACE method is active which suggests the host is vulnerable to XST.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>/</td></tr>
+  <tr><td class="k">HTTP Method</td><td>TRACE</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a><br><a href="http://127.0.0.1:80/">http://127.0.0.1:80/</a></td></tr>
+  <tr><td class="k">References</td><td><a href='https://owasp.org/www-community/attacks/Cross_Site_Tracing'>https://owasp.org/www-community/attacks/Cross_Site_Tracing</a></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="nikto">
+ <div class="msg">///etc/hosts: The server install allows reading of any system file by adding an extra '/' to the URL.</div>
+ <table class="kv">
+  <tr><td class="k">URI</td><td>///etc/hosts</td></tr>
+  <tr><td class="k">HTTP Method</td><td>GET</td></tr>
+  <tr><td class="k">Test Links</td><td><a href="http://127.0.0.1:80///etc/hosts">http://127.0.0.1:80///etc/hosts</a><br><a href="http://127.0.0.1:80///etc/hosts">http://127.0.0.1:80///etc/hosts</a></td></tr>
+  <tr><td class="k">References</td><td></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="host">
+ <h3>Scan statistics</h3>
+ <table class="kv">
+  <tr><td class="k">Start Time</td><td>2026-06-17 11:51:07</td></tr>
+  <tr><td class="k">End Time</td><td>2026-06-17 11:51:39</td></tr>
+  <tr><td class="k">Elapsed Time</td><td>32 seconds</td></tr>
+  <tr><td class="k">Statistics</td><td>1657 requests, 0 errors, 57 findings</td></tr>
+<tr><td class="k">Open ports</td><td>3</td></tr><tr><td class="k">Port-scan pipeline</td><td>27.3 s <span style="color:#6b7280">(scan&rarr;CVE&rarr;AI)</span></td></tr>
+ </table>
+</div>
+
+<div class="card" data-pane="psx"><div class="msg">AI triage summary</div><div class="ai">Critical OpenSSH and Apache httpd vulnerabilities on SSH (port 22) and HTTP (port 80). Four critical-severity issues with high exploitation likelihood require immediate patching: CVE-2023-38408 (RCE via ssh-agent, EPSS 0.97), CVE-2009-3555 (TLS renegotiation injection, EPSS 0.99), CVE-2017-7679 (buffer overread in mod_mime, EPSS 0.98), and CVE-2017-3167 (auth bypass, EPSS 0.97). OpenSSH 4.7p1 is severely outdated; upgrade to 9.6+ immediately. Apache 2.2.8 is end-of-life; upgrade to 2.4.26+ or restrict HTTP access.</div></div>
+<div class="card port" data-pane="psx"><div class="port-head"><span class="port-num">21/tcp</span> <span class="svc">ftp vsftpd 2.3.4</span><span class="cve-count">0 CVEs</span><div class="cpe">cpe:/a:vsftpd:vsftpd:2.3.4</div></div><div class="no-cve">No CVEs mapped to this service.</div></div>
+<div class="card port" data-pane="psx"><div class="port-head"><span class="port-num">22/tcp</span> <span class="svc">ssh OpenSSH 4.7p1 Debian 8ubuntu1</span><span class="cve-count">10 CVEs</span><div class="cpe">cpe:/a:openbsd:openssh:4.7p1</div></div><details class="vuln"><summary><span class="badge critical">Critical &middot; 77</span><span class="vuln-id">CVE-2023-38408</span><span class="vuln-meta">CVSS 9.8 CRITICAL &middot; EPSS 77% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> CRITICAL severity with EPSS 0.97 and public exploit available. Remote code execution via PKCS#11 module loading in ssh-agent on forwarded connections directly threatens SSH infrastructure on this host.<br><strong>Remediation:</strong> Upgrade OpenSSH to version 9.3p2 or later. If immediate upgrade is not possible, disable ssh-agent forwarding (set 'AllowAgentForwarding no' in sshd_config and avoid using 'ssh -A').</div><p class="links"><a class="exploit" href="http://packetstormsecurity.com/files/173661/OpenSSH-Forwarded-SSH-Agent-Remote-Code-Execution.html">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2023-38408">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 62</span><span class="vuln-id">CVE-2023-48795</span><span class="vuln-meta">CVSS 5.9 MEDIUM &middot; EPSS 93% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> MEDIUM severity but EPSS 0.998 (highest likelihood) and public exploit. Terrapin attack downgrade SSH security features including ChaCha20-Poly1305, weakening encryption integrity protections.<br><strong>Remediation:</strong> Upgrade OpenSSH to 9.6 or later. This resolves both the extension negotiation and sequence number handling issues.</div><p class="links"><a class="exploit" href="https://www.terrapin-attack.com">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2023-48795">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 61</span><span class="vuln-id">CVE-2018-15473</span><span class="vuln-meta">CVSS 5.3 MEDIUM &middot; EPSS 99% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> MEDIUM severity but EPSS 0.999 and public exploit available. User enumeration via timing attacks on invalid usernames reveals account existence, enabling targeted brute-force attacks.<br><strong>Remediation:</strong> Upgrade OpenSSH to 7.8 or later. User enumeration is a reconnaissance vector for further attacks.</div><p class="links"><a class="exploit" href="https://www.exploit-db.com/exploits/45210/">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2018-15473">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 56</span><span class="vuln-id">CVE-2016-6210</span><span class="vuln-meta">CVSS 5.9 MEDIUM &middot; EPSS 89%</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> MEDIUM severity with EPSS 0.998. Timing side-channel on non-existent users via BLOWFISH hashing enables user enumeration, supporting reconnaissance for targeted attacks.<br><strong>Remediation:</strong> Upgrade OpenSSH to 7.3 or later. Use consistent password hashing (SHA256/SHA512 configured in shadow configuration) and ensure equal-time authentication responses.</div><p class="links"><a href="https://nvd.nist.gov/vuln/detail/CVE-2016-6210">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 55</span><span class="vuln-id">CVE-2010-4478</span><span class="vuln-meta">CVSS 9.8 CRITICAL &middot; EPSS 4% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> CRITICAL severity but EPSS 0.042 (very low exploitation likelihood) and requires J-PAKE to be explicitly enabled. J-PAKE is disabled by default in OpenSSH and rarely used; however, authentication bypass risk is severe if enabled.<br><strong>Remediation:</strong> Upgrade OpenSSH to 5.7 or later. Verify J-PAKE is disabled in sshd_config (it should be by default). If currently enabled, disable immediately.</div><p class="links"><a class="exploit" href="http://seb.dbzteam.org/crypto/jpake-session-key-retrieval.pdf">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2010-4478">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 55</span><span class="vuln-id">CVE-2016-6515</span><span class="vuln-meta">CVSS 7.5 HIGH &middot; EPSS 58%</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> HIGH severity with EPSS 0.990. Unlimited password length processing causes CPU exhaustion, enabling denial of service attacks on password authentication.<br><strong>Remediation:</strong> Upgrade OpenSSH to 7.3 or later. Configure 'MaxAuthTries' to limit authentication attempts and consider key-only authentication where possible.</div><p class="links"><a href="https://nvd.nist.gov/vuln/detail/CVE-2016-6515">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 53</span><span class="vuln-id">CVE-2016-1908</span><span class="vuln-meta">CVSS 9.8 CRITICAL &middot; EPSS 14%</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> CRITICAL severity but EPSS 0.137 (very low exploitation likelihood). X11 forwarding fallback to untrusted mode requires specific configuration: X11 forwarding enabled, untrusted mode used, and vulnerable X11 server present.<br><strong>Remediation:</strong> Upgrade OpenSSH to 7.2 or later. Disable X11 forwarding if not needed (set 'X11Forwarding no' in sshd_config) or use 'X11UseLocalhost yes' to limit exposure.</div><p class="links"><a href="https://nvd.nist.gov/vuln/detail/CVE-2016-1908">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 52</span><span class="vuln-id">CVE-2019-6111</span><span class="vuln-meta">CVSS 5.9 MEDIUM &middot; EPSS 58% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> MEDIUM severity with EPSS 0.982 and public exploit. Malicious scp server or MITM can write arbitrary files to client system, including .ssh/authorized_keys, compromising client host security.<br><strong>Remediation:</strong> Upgrade OpenSSH to 7.10 or later. Users: use 'scp -T' (strict filename checking, available in newer versions) or prefer sftp/rsync over scp.</div><p class="links"><a class="exploit" href="https://bugzilla.redhat.com/show_bug.cgi?id=1677794">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2019-6111">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 48</span><span class="vuln-id">CVE-2015-5600</span><span class="vuln-meta">CVSS 8.1 HIGH &middot; EPSS 9% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> HIGH severity with EPSS 0.947 and public exploit. Keyboard-interactive device brute-force amplification via duplicative device lists causes CPU consumption and enables password guessing.<br><strong>Remediation:</strong> Upgrade OpenSSH to 7.0 or later. Disable keyboard-interactive authentication if not needed (set 'KbdInteractiveAuthentication no' in sshd_config).</div><p class="links"><a class="exploit" href="http://seclists.org/fulldisclosure/2015/Jul/92">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2015-5600">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 48</span><span class="vuln-id">CVE-2016-10009</span><span class="vuln-meta">CVSS 7.3 HIGH &middot; EPSS 37%</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> HIGH severity with EPSS 0.983. Untrusted search path in ssh-agent allows PKCS#11 module hijacking on forwarded agents, leading to arbitrary code execution (partial fix for which was later bypassed in CVE-2023-38408).<br><strong>Remediation:</strong> Upgrade OpenSSH to 7.4 or later. Disable agent forwarding if not required.</div><p class="links"><a href="https://nvd.nist.gov/vuln/detail/CVE-2016-10009">NVD detail</a></p></div></details>
+</div>
+<div class="card port" data-pane="psx"><div class="port-head"><span class="port-num">80/tcp</span> <span class="svc">http Apache httpd 2.2.8</span><span class="cve-count">10 CVEs</span><div class="cpe">cpe:/a:apache:http_server:2.2.8</div></div><details class="vuln"><summary><span class="badge critical">Critical &middot; 83</span><span class="vuln-id">CVE-2010-0425</span><span class="vuln-meta">CVSS 10 HIGH &middot; EPSS 94% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> HIGH severity (CVSS 10) with EPSS 0.942 and public exploit. Unspecified mod_isapi arbitrary code execution on Windows via orphaned callback pointers represents critical Windows server risk (if applicable).<br><strong>Remediation:</strong> Upgrade Apache httpd to 2.2.15 or later. If this Windows Apache is not running on Windows, this is moot but verify the platform.</div><p class="links"><a class="exploit" href="http://www.securityfocus.com/bid/38494">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2010-0425">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge critical">Critical &middot; 80</span><span class="vuln-id">CVE-2009-3555</span><span class="vuln-meta">CVSS 9.8 CRITICAL &middot; EPSS 87% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> CRITICAL severity with EPSS 0.997 and public exploit. TLS renegotiation plaintext injection allows man-in-the-middle attacks to insert data into HTTPS sessions, compromising confidentiality and integrity of encrypted traffic.<br><strong>Remediation:</strong> Upgrade Apache httpd to 2.4.26 or later. As interim mitigation, disable TLS renegotiation by setting 'SSLInsecureRenegotiation off' in Apache configuration.</div><p class="links"><a class="exploit" href="http://clicky.me/tlsvuln">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2009-3555">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge critical">Critical &middot; 74</span><span class="vuln-id">CVE-2011-3192</span><span class="vuln-meta">CVSS 7.8 HIGH &middot; EPSS 99% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> HIGH severity with EPSS 0.999 and public exploit. Range header denial of service causes CPU and memory exhaustion, impacting HTTP service availability and affecting legitimate users.<br><strong>Remediation:</strong> Upgrade Apache httpd to 2.2.20 or 2.4+. Alternatively, configure 'SetEnvIf Range ^bytes=.*-.*-.*- bad-range' and deny requests with 'RequestHeader edit Range ^bytes=(.*)$ bytes=$1;x' to limit range request abuse.</div><p class="links"><a class="exploit" href="http://seclists.org/fulldisclosure/2011/Aug/175">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2011-3192">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 66</span><span class="vuln-id">CVE-2017-7679</span><span class="vuln-meta">CVSS 9.8 CRITICAL &middot; EPSS 39% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> CRITICAL severity with EPSS 0.984 and public exploit. Buffer overread in mod_mime can crash the server or leak memory, enabling denial of service and potential information disclosure.<br><strong>Remediation:</strong> Upgrade Apache httpd to 2.2.33 or 2.4.26+. Version 2.2.8 is end-of-life; modern patching is essential.</div><p class="links"><a class="exploit" href="https://github.com/gottburgm/Exploits/tree/master/CVE-2017-7679">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2017-7679">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 65</span><span class="vuln-id">CVE-2014-0226</span><span class="vuln-meta">CVSS 6.8 MEDIUM &middot; EPSS 86% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> MEDIUM severity with EPSS 0.997 and public exploit. Race condition in mod_status can trigger heap buffer overflow, leaking credentials or enabling code execution under high request load.<br><strong>Remediation:</strong> Upgrade Apache httpd to 2.4.10 or later. Restrict access to the /server-status endpoint via IP allowlist.</div><p class="links"><a class="exploit" href="http://seclists.org/fulldisclosure/2014/Jul/114">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2014-0226">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 63</span><span class="vuln-id">CVE-2017-9788</span><span class="vuln-meta">CVSS 9.1 CRITICAL &middot; EPSS 57%</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> CRITICAL severity but EPSS 0.568 (moderate likelihood). mod_auth_digest leaks uninitialized pool memory in Authorization headers and causes segfaults, affecting authentication services.<br><strong>Remediation:</strong> Upgrade Apache httpd to 2.2.34 or 2.4.27+. Migrate from digest authentication to certificate or modern OAuth/SAML if available.</div><p class="links"><a href="https://nvd.nist.gov/vuln/detail/CVE-2017-9788">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 58</span><span class="vuln-id">CVE-2009-1955</span><span class="vuln-meta">CVSS 7.5 HIGH &middot; EPSS 53% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> HIGH severity with EPSS 0.988 and public exploit. XML entity expansion in apr_xml (via mod_dav) causes memory exhaustion and denial of service on PROPFIND requests.<br><strong>Remediation:</strong> Upgrade Apache APR-util to 1.3.7+ and Apache httpd to a version using the patched library. Disable mod_dav if WebDAV is not required.</div><p class="links"><a class="exploit" href="https://www.exploit-db.com/exploits/8842">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2009-1955">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 57</span><span class="vuln-id">CVE-2016-5387</span><span class="vuln-meta">CVSS 8.1 HIGH &middot; EPSS 56%</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> HIGH severity with EPSS 0.989. HTTP_PROXY environment variable injection (httpoxy) allows redirection of backend application outbound traffic to attacker-controlled proxies, enabling man-in-the-middle attacks.<br><strong>Remediation:</strong> Upgrade Apache httpd to 2.4.24 or later, which filters untrusted client data from HTTP_PROXY. Alternatively, configure 'RequestHeader unset Proxy early' to strip the Proxy header.</div><p class="links"><a href="https://nvd.nist.gov/vuln/detail/CVE-2016-5387">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 57</span><span class="vuln-id">CVE-2011-3368</span><span class="vuln-meta">CVSS 5 MEDIUM &middot; EPSS 91% &middot; PoC</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> MEDIUM severity with EPSS 0.998 and public exploit. mod_proxy URI parsing bypass allows requests to intranet servers via '@' prefix, enabling SSRF attacks on internal networks.<br><strong>Remediation:</strong> Upgrade Apache httpd to 2.2.22 or later. Use explicit IP/hostname-based ACLs rather than pattern matching for sensitive reverse proxies.</div><p class="links"><a class="exploit" href="http://web.archiveorange.com/archive/v/ZyS0hzECD5zzb2NkvQlt">Public exploit &#8599;</a> &middot; <a href="https://nvd.nist.gov/vuln/detail/CVE-2011-3368">NVD detail</a></p></div></details>
+<details class="vuln"><summary><span class="badge high">High &middot; 55</span><span class="vuln-id">CVE-2017-3167</span><span class="vuln-meta">CVSS 9.8 CRITICAL &middot; EPSS 20%</span></summary><div class="vuln-body"><div class="ai"><strong>AI analysis:</strong> CRITICAL severity with EPSS 0.971. Third-party module misuse of ap_get_basic_auth_pw() can bypass authentication requirements entirely, allowing unauthorized access.<br><strong>Remediation:</strong> Upgrade Apache httpd to 2.2.33 or 2.4.26+. Review all third-party modules for proper authentication-phase integration.</div><p class="links"><a href="https://nvd.nist.gov/vuln/detail/CVE-2017-3167">NVD detail</a></p></div></details>
+</div>
+<div class="card" data-pane="scan">
+ <table class="kv">
+  <tr><td class="k">Software</td><td><a href="http://cirt.net/">Nikto 2.5.0</a></td></tr>
+  <tr><td class="k">CLI Options</td><td>-h 127.0.0.1 -Portscan -Psports 21,22,80 -maxtime 25s -Format htm -o test_tabs.html</td></tr>
+  <tr><td class="k">Hosts Tested</td><td>1</td></tr>
+  <tr><td class="k">Start Time</td><td>Wed Jun 17 11:51:07 2026</td></tr>
+  <tr><td class="k">End Time</td><td>Wed Jun 17 11:51:39 2026</td></tr>
+  <tr><td class="k">Elapsed Time</td><td>32 seconds</td></tr>
+<tr><td class="k">Open ports</td><td>3</td></tr><tr><td class="k">Port-scan pipeline</td><td>27.3 s <span style="color:#6b7280">(scan&rarr;CVE&rarr;AI)</span></td></tr>
+ </table>
+</div>
+<p class="footer">Report generated by Nikto. &copy; 2008 Chris Sullo.</p>
+</div>
+</body>
+</html>
+

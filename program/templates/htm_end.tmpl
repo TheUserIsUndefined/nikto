@@ -1,27 +1,10 @@
-<div>
-<p></p>
-<table class="headerTable">
- <tr>
-  <td>Host Summary</td>
- </tr>
-</table>
-<table  class="dataTable">
- <tr>
-  <td class="column-head">Start Time</td>
-  <td>#TEMPL_START#</td>
- </tr>
- <tr>
-  <td class="column-head">End Time</td>
-  <td>#TEMPL_END#</td>
- </tr>
- <tr>
-  <td class="column-head">Elapsed Time</td>
-  <td>#TEMPL_ELAPSED# seconds</td>
- </tr>
- <tr>
-  <td class="column-head">Statistics</td>
-  <td>#TEMPL_STATISTICS#</td>
- </tr>
-</table>
+<div class="card" data-pane="host">
+ <h3>Scan statistics</h3>
+ <table class="kv">
+  <tr><td class="k">Start Time</td><td>#TEMPL_START#</td></tr>
+  <tr><td class="k">End Time</td><td>#TEMPL_END#</td></tr>
+  <tr><td class="k">Elapsed Time</td><td>#TEMPL_ELAPSED# seconds</td></tr>
+  <tr><td class="k">Statistics</td><td>#TEMPL_STATISTICS#</td></tr>
+#TEMPL_PSX_ROWS#
+ </table>
 </div>
-<p></p>
